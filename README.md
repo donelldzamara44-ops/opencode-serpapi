@@ -46,6 +46,35 @@ Add the package to `plugin` in `opencode.json`:
 Restart OpenCode (or start a new session). The package supports both plugin
 interfaces from one entrypoint: V1 uses `server()`, while V2 uses `setup()`.
 
+#### Optional: route `webfetch` through Extract
+
+By default, plain "read this URL" requests use OpenCode's built-in `webfetch`.
+Set `replaceWebfetch` to replace it with a SerpApi Extract scrape that returns
+Markdown. Every page read then needs `SERPAPI_API_KEY`, costs one search
+credit, and fails on pages whose robots.txt blocks Extract. Leave it off unless
+you want all page reads to go through SerpApi; the extract tools remain
+available either way.
+
+Replace the plain `"opencode-serpapi"` entry in `~/.config/opencode/opencode.json`
+(all projects) or a project's `opencode.json` (that project only), then restart
+OpenCode.
+
+OpenCode 2:
+
+```json
+{
+  "plugins": [{ "package": "opencode-serpapi", "options": { "replaceWebfetch": true } }]
+}
+```
+
+OpenCode 1:
+
+```json
+{
+  "plugin": [["opencode-serpapi", { "replaceWebfetch": true }]]
+}
+```
+
 ### 3. Use it
 
 Ask in natural language and the agent picks the tool and engine on its own:

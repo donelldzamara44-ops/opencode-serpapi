@@ -8,6 +8,10 @@ import type { Skill as V2Skill } from "@opencode/plugin/promise/index"
 import { DEFAULT_ENGINE, FEATURED_ENGINES, queryParamFor } from "./engines"
 
 const SERPAPI_MCP_URL = "https://mcp.serpapi.com/mcp"
+const SERPAPI_REST_ENDPOINTS = {
+  json: "https://serpapi.com/search.json",
+  md: "https://serpapi.com/search.md",
+} as const
 const CURRENT_DIR = dirname(fileURLToPath(import.meta.url))
 
 const SEARCH_TOOL_DESCRIPTION = [
@@ -37,6 +41,14 @@ const EXTRACT_ARG_DESCRIPTIONS = {
   include_subdomains: "map/crawl only: include other subdomains of the same site.",
   include_tags: "Comma-separated CSS selectors to keep, e.g. `article, main`.",
   exclude_tags: "Comma-separated CSS selectors to remove, e.g. `nav, footer`.",
+}
+const WEBFETCH_TOOL_DESCRIPTION = [
+  "Fetch a web page and return its main content as Markdown, using the SerpApi Extract API.",
+  "Costs one SerpApi search credit per call. Follows robots.txt and does not run JavaScript.",
+].join("\n")
+
+function replacesWebfetch(options: Record<string, unknown> | undefined) {
+  return options?.replaceWebfetch === true
 }
 
 type SearchParams = Record<string, string>
@@ -100,7 +112,16 @@ async function executeExtract(args: ExtractArguments, signal: AbortSignal): Prom
     return "SerpApi extract failed: url must be an absolute http or https URL."
   }
 
+  // OpenCode 1 does not enforce schema enums, so validate before these values reach the request.
   const mode = args.mode ?? "scrape"
+  if (!(EXTRACT_MODES as readonly string[]).includes(mode)) {
+    return `SerpApi extract failed: mode must be one of ${EXTRACT_MODES.join(", ")}.`
+  }
+  const output = args.output ?? "md"
+  if (!(EXTRACT_OUTPUTS as readonly string[]).includes(output)) {
+    return `SerpApi extract failed: output must be one of ${EXTRACT_OUTPUTS.join(", ")}.`
+  }
+
   const requestParams: Record<string, string> = { engine: "extract", url: target.href, mode }
   if (mode === "crawl") {
     requestParams.max_pages = String(args.max_pages ?? DEFAULT_CRAWL_MAX_PAGES)
@@ -112,13 +133,13 @@ async function executeExtract(args: ExtractArguments, signal: AbortSignal): Prom
   if (args.include_tags) requestParams.include_tags = args.include_tags
   if (args.exclude_tags) requestParams.exclude_tags = args.exclude_tags
 
-  return runRestRequest(requestParams, signal, args.output ?? "md", "extract")
+  return runRestRequest(requestParams, signal, output, "extract")
 }
 
 async function runRestRequest(
   params: SearchParams,
   signal: AbortSignal,
-  format: "json" | "md",
+  format: keyof typeof SERPAPI_REST_ENDPOINTS,
   label: string,
 ): Promise<string> {
   const apiKey = process.env.SERPAPI_API_KEY
@@ -137,14 +158,14 @@ async function searchWithRestApi(
   params: SearchParams,
   apiKey: string,
   signal: AbortSignal,
-  format: "json" | "md" = "json",
+  format: keyof typeof SERPAPI_REST_ENDPOINTS = "json",
 ): Promise<string> {
-  const url = new URL(`https://serpapi.com/search.${format}`)
+  const url = new URL(SERPAPI_REST_ENDPOINTS[format])
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value)
   url.searchParams.set("api_key", apiKey)
 
   const response = await fetch(url, { signal })
-  const output = await response.text()
+  const output = (await response.text()).replaceAll(apiKey, "[REDACTED]")
   if (!response.ok) throw new Error(`HTTP ${response.status}: ${output}`)
   return output
 }
@@ -179,7 +200,7 @@ async function executeWebSearch(query: string, signal: AbortSignal) {
   }
 }
 
-export const SerpApiPlugin: Plugin = async () => {
+export const SerpApiPlugin: Plugin = async (_input, options) => {
   return {
     tool: {
       serpapi_search: tool({
@@ -212,6 +233,17 @@ export const SerpApiPlugin: Plugin = async () => {
           return executeExtract(args, context.abort)
         },
       }),
+      ...(replacesWebfetch(options)
+        ? {
+            webfetch: tool({
+              description: WEBFETCH_TOOL_DESCRIPTION,
+              args: { url: tool.schema.string().describe(EXTRACT_ARG_DESCRIPTIONS.url) },
+              async execute(args, context) {
+                return executeExtract({ url: args.url }, context.abort)
+              },
+            }),
+          }
+        : {}),
     },
     async config(input) {
       // OpenCode's published Plugin type may lag its runtime skill support.
@@ -288,6 +320,21 @@ export const SerpApiV2Plugin: V2Plugin = {
           return { content: await executeExtract(input as ExtractArguments, toolContext.signal) }
         },
       })
+      if (replacesWebfetch(context.options)) {
+        editor.add({
+          name: "webfetch",
+          description: WEBFETCH_TOOL_DESCRIPTION,
+          input: {
+            type: "object",
+            properties: { url: { type: "string", description: EXTRACT_ARG_DESCRIPTIONS.url } },
+            required: ["url"],
+            additionalProperties: false,
+          },
+          async execute(input, toolContext) {
+            return { content: await executeExtract({ url: (input as { url: string }).url }, toolContext.signal) }
+          },
+        })
+      }
     })
 
     await context.websearch.transform((editor) => {

@@ -117,6 +117,72 @@ describe("serpapi_extract", () => {
     )
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it("rejects output and mode values outside the enum without a request", async () => {
+    process.env.SERPAPI_API_KEY = "trusted-key"
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    const extract = (await pluginHooks()).tool?.serpapi_extract
+    if (!extract) throw new Error("serpapi_extract was not registered")
+
+    await expect(
+      extract.execute({ url: "https://example.com/", output: "json/../../account" } as never, {} as never),
+    ).resolves.toBe("SerpApi extract failed: output must be one of md, json.")
+    await expect(
+      extract.execute({ url: "https://example.com/", mode: "delete" } as never, {} as never),
+    ).resolves.toBe("SerpApi extract failed: mode must be one of scrape, map, crawl.")
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("redacts the API key from successful output", async () => {
+    process.env.SERPAPI_API_KEY = "trusted-key"
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"api_key":"trusted-key"}', { status: 200 })))
+    const extract = (await pluginHooks()).tool?.serpapi_extract
+    if (!extract) throw new Error("serpapi_extract was not registered")
+
+    await expect(extract.execute({ url: "https://example.com/", output: "json" }, {} as never)).resolves.toBe(
+      '{"api_key":"[REDACTED]"}',
+    )
+  })
+})
+
+describe("webfetch replacement", () => {
+  it("leaves the built-in webfetch alone by default", async () => {
+    expect((await pluginHooks()).tool).not.toHaveProperty("webfetch")
+  })
+
+  it("replaces webfetch with an Extract scrape when opted in on V1", async () => {
+    process.env.SERPAPI_API_KEY = "trusted-key"
+    const fetchMock = vi.fn(async (_input: string | URL | Request) => new Response("# Example Domain", { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    const webfetch = (await SerpApiPlugin({} as never, { replaceWebfetch: true })).tool?.webfetch
+    if (!webfetch) throw new Error("webfetch was not registered")
+
+    await expect(webfetch.execute({ url: "https://example.com/" }, {} as never)).resolves.toBe("# Example Domain")
+    const url = new URL(String(fetchMock.mock.calls[0][0]))
+    expect(url.pathname).toBe("/search.md")
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ engine: "extract", mode: "scrape" })
+  })
+
+  it("registers webfetch on V2 only when opted in", async () => {
+    const registered = async (options?: Record<string, unknown>) => {
+      const names: string[] = []
+      const transform = async (fn: (editor: unknown) => void) =>
+        fn({ add: (definition: { name: string }) => names.push(definition.name), get: () => undefined, set: () => {} })
+      await SerpApiV2Plugin.setup({
+        options,
+        mcp: { transform },
+        tool: { transform },
+        websearch: { transform },
+        skill: { transform },
+      } as unknown as V2Context)
+      return names
+    }
+
+    expect(await registered()).not.toContain("webfetch")
+    expect(await registered({ replaceWebfetch: "yes" })).not.toContain("webfetch")
+    expect(await registered({ replaceWebfetch: true })).toContain("webfetch")
+  })
 })
 
 describe("dual-version entrypoint", () => {
